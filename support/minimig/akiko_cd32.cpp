@@ -177,6 +177,14 @@ static uint32_t cd_media_swap_ready_ms = 0;
 // no change at all.
 #define AKIKO_SWAP_SETTLE_MS 700
 
+#define AKIKO_BOOT_HOLD_CMDS       3
+#define AKIKO_BOOT_RELEASE_MS      1000
+#define AKIKO_BOOT_HOLD_MAX_MS     12000
+static bool     cd_boot_hold        = false;
+static uint8_t  cd_boot_cmds        = 0;
+static uint32_t cd_boot_release_ms  = 0;
+static uint32_t cd_boot_max_ms      = 0;
+
 #define AKIKO_TOC_REPEAT       3
 #define AKIKO_TOC_PUSH_PERIOD_US 1667
 #define AKIKO_TOC_MAX_POINTS   102
@@ -1457,6 +1465,10 @@ static void akiko_guest_reset(void)
 
 void akiko_cd32_init(void)
 {
+	cd_boot_hold       = true;
+	cd_boot_cmds       = 0;
+	cd_boot_release_ms = 0;
+	cd_boot_max_ms     = (uint32_t)GetTimer(AKIKO_BOOT_HOLD_MAX_MS);
 	cd_initialized   = 0;
 	cd_paused        = 0;
 	cd_playing       = 0;
@@ -1516,7 +1528,17 @@ static void akiko_diag(const char *fmt, ...)
 
 void akiko_cd32_poll(void)
 {
-	const bool mounted = cd32_active() && cd_is_mounted();
+	if (cd_boot_hold && cd32_active() &&
+	    ((cd_boot_release_ms && CheckTimer(cd_boot_release_ms)) || CheckTimer(cd_boot_max_ms))) {
+		cd_boot_hold = false;
+		cd_media_event = true;
+		if (cd_spin_disc) {
+			cd_spin_owed_us  = AKIKO_SPIN_UP_WARM_US;
+			cd_spin_ready_us = 0;
+		}
+		akiko_diag("[akiko] boot hold released (cmds=%u), disc arrives as a media change", cd_boot_cmds);
+	}
+	const bool mounted = cd32_active() && cd_is_mounted() && !cd_boot_hold;
 	const cd_media_level_t level = mounted ? CD_MEDIA_PRESENT : CD_MEDIA_ABSENT;
 
 	if (level != cd_media_level || cd_media_event) {
@@ -1756,6 +1778,9 @@ void akiko_cd32_poll(void)
 	}
 
 	if (op != 0x05) {
+		if (cd_boot_hold && !cd_boot_release_ms && ++cd_boot_cmds >= AKIKO_BOOT_HOLD_CMDS) {
+			cd_boot_release_ms = (uint32_t)GetTimer(AKIKO_BOOT_RELEASE_MS);
+		}
 		char hex[3 * AKIKO_CMD_MAX + 1];
 		int  off = 0;
 		for (int i = 0; i < n && i < 16; i++) {
